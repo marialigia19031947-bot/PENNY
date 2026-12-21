@@ -1,0 +1,124 @@
+
+name: PENNY APK Builder
+
+on:
+  push:
+    paths:
+      - "penny*"
+      - ".github/workflows/penny-apk-builder.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Buscar ultima version de PENNY
+        id: select_zip
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          files = []
+
+          for p in Path(".").iterdir():
+              if not p.is_file():
+                  continue
+
+              normalized = re.sub(r"\s+", "", p.name.lower())
+
+              if normalized.startswith("penny") and normalized.endswith(".zip"):
+                  match = re.search(r"\((\d+)\)", p.name)
+                  version = int(match.group(1)) if match else 0
+                  files.append((version, p.name))
+
+          if not files:
+              raise SystemExit("ERROR: No se ha encontrado ningun ZIP de PENNY.")
+
+          files.sort(key=lambda x: (x[0], x[1].lower()), reverse=True)
+
+          selected = files[0][1]
+
+          print(f"ZIP seleccionado: {selected}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"file={selected}\n")
+          PY
+
+      - name: Extraer proyecto
+        env:
+          ZIP_FILE: ${{ steps.select_zip.outputs.file }}
+        run: |
+          mkdir -p build-source
+          unzip -q "$ZIP_FILE" -d build-source
+
+      - name: Localizar proyecto Android
+        id: project
+        working-directory: build-source
+        run: |
+          SETTINGS=$(find . -type f \( \
+            -name "settings.gradle" -o \
+            -name "settings.gradle.kts" \
+          \) -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: No se encuentra settings.gradle."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "Proyecto encontrado en: $PROJECT_DIR"
+
+      - name: Compilar APK
+        working-directory: build-source
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.dir }}
+        run: |
+          gradle --no-daemon -p "$PROJECT_DIR" assembleDebug
+
+      - name: Preparar ZIP descargable
+        run: |
+          mkdir -p dist
+
+          APK_PATH=$(find build-source -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            | head -n 1)
+
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: No se ha encontrado ninguna APK."
+            exit 1
+          fi
+
+          cp "$APK_PATH" dist/PENNY.apk
+
+          cd dist
+          zip PENNY-APK.zip PENNY.apk
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PENNY-APK
+          path: dist/PENNY-APK.zip
+          retention-days: 30
